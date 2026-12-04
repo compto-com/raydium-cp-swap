@@ -120,7 +120,11 @@ pub fn initialize(ctx: Context<Initialize>, init_amount_0: u64, init_amount_1: u
     }
     CurveCalculator::validate_supply(init_amount_0, init_amount_1)?;
 
-    ctx.accounts.observation_state.load_init()?.pool_id = ctx.accounts.pool_state.key();
+    ctx.accounts.observation_state.load_init()?.initialize(
+        ctx.accounts.pool_state.key(),
+        oracle::block_timestamp()?,
+        PoolState::token_prices(init_amount_0.into(), init_amount_1.into()),
+    );
 
     transfer_from_user_to_pool_vault(
         ctx.accounts.creator.to_account_info(),

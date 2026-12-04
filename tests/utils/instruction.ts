@@ -112,6 +112,49 @@ function swapAccounts(
   };
 }
 
+export async function deposit(
+  program: Program<RaydiumCpSwap>,
+  depositor: Signer,
+  depositToken: PublicKey,
+  depositTokenProgram: PublicKey,
+  otherToken: PublicKey,
+  maxAmount: BN,
+  // owner of the token account to deposit from
+  sourceTokenOwner: PublicKey = depositor.publicKey
+) {
+  const [poolAddress] = getPoolAddress(program.programId);
+  return program.methods
+    .deposit(maxAmount)
+    .accountsPartial({
+      depositor: depositor.publicKey,
+      poolState: poolAddress,
+      depositorTokenAccount: getAssociatedTokenAddressSync(
+        depositToken,
+        sourceTokenOwner,
+        false,
+        depositTokenProgram
+      ),
+      depositVault: getPoolVaultAddress(
+        poolAddress,
+        depositToken,
+        program.programId
+      )[0],
+      otherVault: getPoolVaultAddress(
+        poolAddress,
+        otherToken,
+        program.programId
+      )[0],
+      depositTokenMint: depositToken,
+      depositTokenProgram,
+      observationState: getOracleAccountAddress(
+        poolAddress,
+        program.programId
+      )[0],
+    })
+    .signers([depositor])
+    .rpc();
+}
+
 export async function swap_base_input(
   program: Program<RaydiumCpSwap>,
   owner: Signer,
