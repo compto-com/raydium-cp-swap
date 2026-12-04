@@ -12,12 +12,6 @@ pub fn swap_base_output(ctx: Context<Swap>, max_amount_in: u64, amount_out: u64)
 
     let total_input_token_amount = ctx.accounts.input_vault.amount;
     let total_output_token_amount = ctx.accounts.output_vault.amount;
-    let (token_0_price_x32, token_1_price_x32) = pool_state.pre_swap_prices_x32(
-        ctx.accounts.input_vault.key(),
-        ctx.accounts.output_vault.key(),
-        total_input_token_amount,
-        total_output_token_amount,
-    )?;
     // The curve can never pay out the whole output vault.
     require_gt!(
         total_output_token_amount,
@@ -52,6 +46,12 @@ pub fn swap_base_output(ctx: Context<Swap>, max_amount_in: u64, amount_out: u64)
     let amount_in = u64::try_from(result.input_amount).map_err(|_| ErrorCode::MathOverflow)?;
     require_gt!(amount_in, 0);
     require_gte!(max_amount_in, amount_in, ErrorCode::ExceededSlippage);
+    let new_prices = pool_state.prices(
+        ctx.accounts.input_vault.key(),
+        ctx.accounts.output_vault.key(),
+        result.new_input_vault_amount,
+        result.new_output_vault_amount,
+    )?;
 
     emit!(SwapEvent {
         pool_id,
@@ -86,12 +86,11 @@ pub fn swap_base_output(ctx: Context<Swap>, max_amount_in: u64, amount_out: u64)
         &[&[crate::AUTH_SEED, &[pool_state.auth_bump]]],
     )?;
 
-    // update the previous price to the observation
-    ctx.accounts.observation_state.load_mut()?.update(
-        oracle::block_timestamp(),
-        token_0_price_x32,
-        token_1_price_x32,
-    )?;
+    // record the price this swap leaves the pool at
+    ctx.accounts
+        .observation_state
+        .load_mut()?
+        .update(oracle::block_timestamp()?, new_prices);
 
     Ok(())
 }

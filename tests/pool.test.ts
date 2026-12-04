@@ -6,6 +6,7 @@ import { getAccount, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { assert } from "chai";
 import {
   createTokenMintAndAssociatedTokenAccount,
+  deposit,
   getOracleAccountAddress,
   getPoolAddress,
   initialize,
@@ -267,32 +268,41 @@ describe("single fee-less pool", () => {
     });
   }
 
+  const Q32 = 1n << 32n;
+  const big = (n: BN) => BigInt(n.toString());
+
+  async function fetchOracle() {
+    const [address] = getOracleAccountAddress(poolAddress, program.programId);
+    const o = await program.account.observationState.fetch(
+      address,
+      "processed"
+    );
+    const prices = (p: typeof o.cumulative) => [
+      big(p.token0X32),
+      big(p.token1X32),
+    ];
+    return {
+      poolId: o.poolId,
+      lastUpdate: big(o.lastUpdateTimestamp),
+      lastPrices: prices(o.lastPrices),
+      cumulative: prices(o.cumulative),
+    };
+  }
+
+  const pricesOf = ({ vault0, vault1 }: { vault0: bigint; vault1: bigint }) => [
+    (vault1 * Q32) / vault0,
+    (vault0 * Q32) / vault1,
+  ];
+
   it("records swaps in the oracle", async () => {
-    const [observationAddress] = getOracleAccountAddress(
-      poolAddress,
-      program.programId
-    );
-    const fetchOracle = () =>
-      program.account.observationState.fetch(observationAddress, "processed");
-    const latest = (o: Awaited<ReturnType<typeof fetchOracle>>) =>
-      o.observations[o.observationIndex];
-
     const before = await fetchOracle();
-    assert.isTrue(before.initialized);
     assert(before.poolId.equals(poolAddress));
-    assert(
-      !latest(before).blockTimestamp.isZero(),
-      "the latest observation must carry a timestamp"
-    );
+    assert.deepEqual(before.lastPrices, pricesOf(await snapshot()));
 
-    // The oracle ignores updates within the same second, so wait for the
-    // cluster clock to move past the last update before swapping.
-    const lastUpdate = BigInt(before.lastUpdateTimestamp.toString());
-    while ((await clockUnixTimestamp()) <= lastUpdate) {
+    // wait for the cluster clock to move past the last update
+    while ((await clockUnixTimestamp()) <= before.lastUpdate) {
       await new Promise((r) => setTimeout(r, 200));
     }
-
-    const { vault0, vault1 } = await snapshot();
     await swap_base_input(
       program,
       owner,
@@ -305,26 +315,16 @@ describe("single fee-less pool", () => {
     );
     const after = await fetchOracle();
 
-    const elapsed =
-      BigInt(after.lastUpdateTimestamp.toString()) - lastUpdate;
-    assert(elapsed > 0n, "lastUpdateTimestamp must advance");
-    assert(
-      BigInt(latest(after).blockTimestamp.toString()) >=
-        BigInt(latest(before).blockTimestamp.toString())
-    );
-
-    // cumulative += pre-swap price (Q32.32) * seconds elapsed
-    const Q32 = 1n << 32n;
-    const price0 = (vault1 * Q32) / vault0;
-    const price1 = (vault0 * Q32) / vault1;
-    const cum = (o: Awaited<ReturnType<typeof fetchOracle>>) => [
-      BigInt(latest(o).cumulativeToken0PriceX32.toString()),
-      BigInt(latest(o).cumulativeToken1PriceX32.toString()),
-    ];
-    const [c0Before, c1Before] = cum(before);
-    const [c0After, c1After] = cum(after);
-    assert.equal(c0After - c0Before, price0 * elapsed);
-    assert.equal(c1After - c1Before, price1 * elapsed);
+    const elapsed = after.lastUpdate - before.lastUpdate;
+    assert(elapsed > 0n, "lastUpdate must advance");
+    assert.deepEqual(after.lastPrices, pricesOf(await snapshot()));
+    // the elapsed time is charged at the price before this swap
+    for (const i of [0, 1]) {
+      assert.equal(
+        after.cumulative[i] - before.cumulative[i],
+        before.lastPrices[i] * elapsed
+      );
+    }
   });
 
   it("enforces slippage limits", async () => {
@@ -389,5 +389,122 @@ describe("single fee-less pool", () => {
       ),
       "ZeroTradingTokens"
     );
+  });
+
+  // token0 plays the part of COMP; the localnet admin that of comptoken-program
+  describe("deposits", () => {
+    const plenty = new BN("1000000000000");
+
+    const depositComp = (maxAmount: BN, depositor: Keypair = owner) =>
+      deposit(
+        program,
+        depositor,
+        token0,
+        token0Program,
+        token1,
+        maxAmount,
+        owner.publicKey
+      );
+
+    const buyComp = (usdcIn: number) =>
+      swap_base_input(
+        program,
+        owner,
+        token1,
+        token1Program,
+        token0,
+        token0Program,
+        new BN(usdcIn),
+        new BN(0)
+      );
+
+    async function anchorPrice() {
+      const pool = await program.account.poolState.fetch(
+        poolAddress,
+        "processed"
+      );
+      return big(pool.anchorToken0PriceX32);
+    }
+
+    /** The most COMP the vault can hold with its price at 98% of `anchor`. */
+    const vaultAtFloor = (vault1: bigint, anchor: bigint) =>
+      (vault1 * Q32 * 10_000n) / (anchor * 9_800n);
+
+    /** Travels to `hour` o'clock UTC, `days` days from today. */
+    async function timeTravel(days: number, hour: number) {
+      const today = (await clockUnixTimestamp()) / 86_400n;
+      const target = (today + BigInt(days)) * 86_400n + BigInt(hour * 3_600);
+      const response = await fetch(connection.rpcEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "surfnet_timeTravel",
+          params: [{ absoluteTimestamp: Number(target) * 1000 }],
+        }),
+      });
+      const { error } = (await response.json()) as any;
+      assert.isUndefined(error, JSON.stringify(error));
+      while ((await clockUnixTimestamp()) < target) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+
+    it("only the depositor can deposit", async () => {
+      const stranger = Keypair.generate();
+      await expectError(depositComp(plenty, stranger), "ConstraintAddress");
+    });
+
+    it("the first deposit of the day lowers the price to 98% of the TWAP", async () => {
+      // a full lookback without trades, so that the TWAP is the spot price
+      await timeTravel(2, 1);
+      const before = await snapshot();
+      await depositComp(plenty);
+      const after = await snapshot();
+
+      const anchor = await anchorPrice();
+      assert.equal(anchor, pricesOf(before)[0]);
+      assert.equal(after.vault0, vaultAtFloor(before.vault1, anchor));
+      assert.equal(before.user0 - after.user0, after.vault0 - before.vault0);
+      assert.equal(after.vault1, before.vault1);
+      // the oracle sees the deposit right away
+      assert.deepEqual((await fetchOracle()).lastPrices, pricesOf(after));
+    });
+
+    it("deposits nothing at the floor", async () => {
+      const before = await snapshot();
+      // not `plenty`, which would make this a duplicate transaction
+      await depositComp(plenty.addn(1));
+      assert.deepEqual(await snapshot(), before);
+    });
+
+    it("later deposits that day return the price to the same floor", async () => {
+      const anchor = await anchorPrice();
+      await buyComp(500_000_000);
+      // the TWAP itself has moved away from the anchor by the end of the day
+      await timeTravel(0, 23);
+
+      const before = await snapshot();
+      // limited by the reserves
+      await depositComp(new BN(1_000));
+      const partial = await snapshot();
+      assert.equal(partial.vault0 - before.vault0, 1_000n);
+      // limited by the floor
+      await depositComp(plenty);
+      const after = await snapshot();
+      assert.equal(after.vault0, vaultAtFloor(before.vault1, anchor));
+      assert.equal(await anchorPrice(), anchor, "the anchor must not move");
+    });
+
+    it("the next day's first deposit moves the anchor, even without reserves", async () => {
+      const anchor = await anchorPrice();
+      await timeTravel(2, 1);
+      const before = await snapshot();
+      await depositComp(new BN(0));
+      assert.deepEqual(await snapshot(), before);
+      assert.equal(await anchorPrice(), pricesOf(before)[0]);
+      assert.notEqual(await anchorPrice(), anchor);
+    });
   });
 });
