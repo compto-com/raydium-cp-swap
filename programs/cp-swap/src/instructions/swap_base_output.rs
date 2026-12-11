@@ -87,10 +87,12 @@ pub fn swap_base_output(ctx: Context<Swap>, max_amount_in: u64, amount_out: u64)
     )?;
 
     // record the price this swap leaves the pool at
+    let now = oracle::block_timestamp()?;
+    let mut observation_state = ctx.accounts.observation_state.load_mut()?;
     ctx.accounts
-        .observation_state
-        .load_mut()?
-        .update(oracle::block_timestamp()?, new_prices);
+        .pool_state
+        .refresh_anchor(&mut observation_state, now);
+    observation_state.update(now, new_prices);
 
     Ok(())
 }

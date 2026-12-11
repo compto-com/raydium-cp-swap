@@ -17,12 +17,7 @@ This fork diverges heavily from the upstream program, so Raydium's audit and bug
 
 comptoken-program calls `deposit` by CPI, signing with its `global_data` PDA, for both the daily distribution and intra-day top-ups. It takes the reserves available as `max_amount`, deposits as much of that as fits above the floor price, and records the resulting price in the oracle.
 
-The floor is 98% of the anchor price. The first `deposit` of each UTC day sets the anchor to the current TWAP, and it stays there for the rest of the day. So comptoken-program should:
-
-- not call `deposit` until the day's distribution has run, or the anchor is set too early
-- call it right after the distribution, or the anchor is set too late.
-
-the anchor being early/late isn't a problem per se, but could lead to a different TWAP value anchored. the twap intentionally moves slowly though, so it is unlikely to matter in practice.
+The floor is 98% of the anchor price. The first swap or `deposit` of each UTC day sets the anchor to the current TWAP, and it stays there for the rest of the day.
 
 Tokens must not be transferred straight into a vault: the oracle would not see them until the next swap or deposit. This is not a
 vulnerability, it just makes the twap less responsive.

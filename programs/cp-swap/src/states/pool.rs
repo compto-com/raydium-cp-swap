@@ -1,5 +1,5 @@
 use crate::error::ErrorCode;
-use crate::states::Prices;
+use crate::states::{ObservationState, Prices};
 use anchor_lang::prelude::*;
 /// Seed to derive account address and signature
 #[constant]
@@ -36,9 +36,9 @@ pub struct PoolState {
     /// mint0 and mint1 decimals
     pub mint_0_decimals: u8,
     pub mint_1_decimals: u8,
-    /// UTC day (days since the unix epoch) of the last deposit that set the anchor prices
+    /// UTC day (days since the unix epoch) the anchor prices were set on
     pub anchor_day: u64,
-    /// TWAP as of the first deposit on `anchor_day`, Q32.32
+    /// TWAP as of the first swap or deposit on `anchor_day`, Q32.32
     pub anchor_token_0_price_x32: u128,
     pub anchor_token_1_price_x32: u128,
 }
@@ -51,6 +51,20 @@ impl PoolState {
             token_0_x32: vault_1 * Q32 / vault_0,
             token_1_x32: vault_0 * Q32 / vault_1,
         }
+    }
+
+    /// Sets the day's anchor prices to the current TWAP, if this is the first swap or deposit
+    /// since midnight UTC.
+    pub fn refresh_anchor(&mut self, observation_state: &mut ObservationState, now: u64) {
+        let today = now / SECONDS_PER_DAY;
+        if self.anchor_day == today {
+            return;
+        }
+        observation_state.advance(now);
+        let twap = observation_state.twap();
+        self.anchor_day = today;
+        self.anchor_token_0_price_x32 = twap.token_0_x32;
+        self.anchor_token_1_price_x32 = twap.token_1_x32;
     }
 
     /// Validates that `vault_a` and `vault_b` are this pool's two distinct vaults (in

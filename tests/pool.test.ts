@@ -506,5 +506,23 @@ describe("single fee-less pool", () => {
       assert.equal(await anchorPrice(), pricesOf(before)[0]);
       assert.notEqual(await anchorPrice(), anchor);
     });
+
+    it("the day's first swap sets the anchor when it comes before any deposit", async () => {
+      const anchor = await anchorPrice();
+      await timeTravel(2, 1);
+      const before = await snapshot();
+      await buyComp(500_000_000);
+      assert.equal(await anchorPrice(), pricesOf(before)[0]);
+      assert.notEqual(await anchorPrice(), anchor);
+
+      // and a later deposit that day uses that anchor
+      const afterSwap = await snapshot();
+      await depositComp(plenty);
+      const after = await snapshot();
+      assert.equal(
+        after.vault0,
+        vaultAtFloor(afterSwap.vault1, pricesOf(before)[0])
+      );
+    });
   });
 });

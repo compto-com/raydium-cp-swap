@@ -48,18 +48,9 @@ pub struct Deposit<'info> {
 /// or `max_amount` is used up. Deposits nothing if the price is already at or below the floor.
 pub fn deposit(ctx: Context<Deposit>, max_amount: u64) -> Result<()> {
     let now = block_timestamp()?;
-    let today = now / SECONDS_PER_DAY;
-    if ctx.accounts.pool_state.anchor_day != today {
-        let twap = {
-            let mut observation_state = ctx.accounts.observation_state.load_mut()?;
-            observation_state.advance(now);
-            observation_state.twap()
-        };
-        let pool_state = &mut ctx.accounts.pool_state;
-        pool_state.anchor_day = today;
-        pool_state.anchor_token_0_price_x32 = twap.token_0_x32;
-        pool_state.anchor_token_1_price_x32 = twap.token_1_x32;
-    }
+    ctx.accounts
+        .pool_state
+        .refresh_anchor(&mut *ctx.accounts.observation_state.load_mut()?, now);
 
     let pool_state = &ctx.accounts.pool_state;
     let deposit_vault_key = ctx.accounts.deposit_vault.key();
