@@ -26,6 +26,29 @@ pub mod admin {
     pub const ADMIN: Pubkey = ID;
 }
 
+/// The only account that may deposit: comptoken-program's `global_data` PDA. It is
+/// restricted because the first deposit of the day sets the anchor price for the rest of it.
+pub mod depositor {
+    use super::{constant, Pubkey};
+
+    // comptoken-program can't sign in this repo's tests, so there the admin stands in for it
+    #[cfg(feature = "localnet")]
+    pub const ID: Pubkey = super::admin::ID;
+    #[cfg(not(feature = "localnet"))]
+    pub const ID: Pubkey = super::pubkey!("3pro165BHdRAcsx1ppAuXYmB7fJTFQaFn2Q7R4XuHghG");
+
+    #[constant]
+    pub const DEPOSITOR: Pubkey = ID;
+
+    #[cfg(all(test, not(feature = "localnet")))]
+    #[test]
+    fn depositor_is_comptoken_global_data() {
+        let comptoken_program = super::pubkey!("7j8p5AoS4z1LCPaDujSae6CXLRLKNThFbK5qqniGw9Nf");
+        let (global_data, _) = Pubkey::find_program_address(&[b"global_data"], &comptoken_program);
+        assert_eq!(ID, global_data);
+    }
+}
+
 #[constant]
 pub const AUTH_SEED: &[u8] = b"vault_and_lp_mint_auth_seed";
 
@@ -48,6 +71,21 @@ pub mod raydium_cp_swap {
         init_amount_1: u64,
     ) -> Result<()> {
         instructions::initialize(ctx, init_amount_0, init_amount_1)
+    }
+
+    /// comptoken-program's deposit, for both the daily distribution and intra-day top-ups.
+    /// Deposits until the price is down to the floor, which is 98% of the anchor.
+    ///
+    /// The first deposit of each UTC day sets the anchor to the current TWAP. Later ones that day
+    /// keep it, so they only deposit if buys have raised the price above the floor again.
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx`- The context of accounts
+    /// * `max_amount` - the reserves available to deposit; less is taken if the floor is hit first
+    ///
+    pub fn deposit(ctx: Context<Deposit>, max_amount: u64) -> Result<()> {
+        instructions::deposit(ctx, max_amount)
     }
 
     /// Swap the tokens in the pool base input amount

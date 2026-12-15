@@ -19,7 +19,8 @@ pub struct Swap<'info> {
     )]
     pub authority: UncheckedAccount<'info>,
 
-    /// The program's single pool
+    /// The program's single pool. Mutable because the day's first swap sets the anchor prices.
+    #[account(mut)]
     pub pool_state: Box<Account<'info, PoolState>>,
 
     /// The user token account for input token
@@ -77,12 +78,6 @@ pub fn swap_base_input(ctx: Context<Swap>, amount_in: u64, minimum_amount_out: u
 
     let total_input_token_amount = ctx.accounts.input_vault.amount;
     let total_output_token_amount = ctx.accounts.output_vault.amount;
-    let (token_0_price_x32, token_1_price_x32) = pool_state.pre_swap_prices_x32(
-        ctx.accounts.input_vault.key(),
-        ctx.accounts.output_vault.key(),
-        total_input_token_amount,
-        total_output_token_amount,
-    )?;
     let constant_before = u128::from(total_input_token_amount)
         .checked_mul(u128::from(total_output_token_amount))
         .unwrap();
@@ -93,6 +88,12 @@ pub fn swap_base_input(ctx: Context<Swap>, amount_in: u64, minimum_amount_out: u
         u128::from(total_output_token_amount),
     )
     .ok_or(ErrorCode::ZeroTradingTokens)?;
+    let new_prices = pool_state.prices(
+        ctx.accounts.input_vault.key(),
+        ctx.accounts.output_vault.key(),
+        result.new_input_vault_amount,
+        result.new_output_vault_amount,
+    )?;
 
     let constant_after = result
         .new_input_vault_amount
@@ -144,12 +145,13 @@ pub fn swap_base_input(ctx: Context<Swap>, amount_in: u64, minimum_amount_out: u
         &[&[crate::AUTH_SEED, &[pool_state.auth_bump]]],
     )?;
 
-    // update the previous price to the observation
-    ctx.accounts.observation_state.load_mut()?.update(
-        oracle::block_timestamp(),
-        token_0_price_x32,
-        token_1_price_x32,
-    )?;
+    // record the price this swap leaves the pool at
+    let now = oracle::block_timestamp()?;
+    let mut observation_state = ctx.accounts.observation_state.load_mut()?;
+    ctx.accounts
+        .pool_state
+        .refresh_anchor(&mut observation_state, now);
+    observation_state.update(now, new_prices);
 
     Ok(())
 }
