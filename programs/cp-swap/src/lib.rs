@@ -35,7 +35,7 @@ pub mod depositor {
     #[cfg(feature = "localnet")]
     pub const ID: Pubkey = super::admin::ID;
     #[cfg(not(feature = "localnet"))]
-    pub const ID: Pubkey = super::pubkey!("3pro165BHdRAcsx1ppAuXYmB7fJTFQaFn2Q7R4XuHghG");
+    pub const ID: Pubkey = super::pubkey!("i7YMpTmANaKnvbJZfUJtsjgh6xLBVXwUdzJVwR1yLpb");
 
     #[constant]
     pub const DEPOSITOR: Pubkey = ID;
@@ -43,7 +43,7 @@ pub mod depositor {
     #[cfg(all(test, not(feature = "localnet")))]
     #[test]
     fn depositor_is_comptoken_global_data() {
-        let comptoken_program = super::pubkey!("7j8p5AoS4z1LCPaDujSae6CXLRLKNThFbK5qqniGw9Nf");
+        let comptoken_program = super::pubkey!("EoyKBXR54GaYGcZaCs2g4Q12NJJzhkiFMuDE4TrJqd5");
         let (global_data, _) = Pubkey::find_program_address(&[b"global_data"], &comptoken_program);
         assert_eq!(ID, global_data);
     }
